@@ -20,15 +20,35 @@ document.querySelector('#paste').onclick=async()=>{
  try{input.value=await navigator.clipboard.readText();msg.textContent=''}
  catch{input.focus();msg.textContent='Hãy dán trực tiếp vào ô liên kết.'}
 }
+async function checkedVideo(response){
+ if(!response.ok)throw Error()
+ const file=await response.blob()
+ if(file.size<1024||await file.slice(4,8).text()!=='ftyp')throw Error()
+ return file.slice(0,file.size,'video/mp4')
+}
+async function getFile(url){
+ try{
+ const api=await fetch('https://www.tikwm.com/api/?url='+encodeURIComponent(url),{referrerPolicy:'no-referrer',signal:AbortSignal.timeout(18000)})
+ const {data}=await api.json()
+ const video=new URL(data.play)
+ if(video.protocol!=='https:'||!/(^|\\.)(tiktokcdn(-us|-eu)?\\.com|tiktokv\\.com|tikwm\\.com|byteoversea\\.com)$/.test(video.hostname))throw Error()
+ msg.textContent='Đang tải MP4…'
+ return await checkedVideo(await fetch(video,{referrerPolicy:'no-referrer',credentials:'omit',signal:AbortSignal.timeout(90000)}))
+ }catch{
+ msg.textContent='Đang thử lại qua máy chủ TikSave…'
+ await new Promise(resolve=>setTimeout(resolve,1200))
+ const r=await fetch('/download',{method:'POST',body:url})
+ if(!r.ok)throw Error('Chưa tải được video ('+r.status+'). Hãy thử lại sau hoặc dùng liên kết đầy đủ dạng @tên/video/…')
+ try{return await checkedVideo(r)}catch{throw Error('Tệp video bị lỗi. Hãy thử lại sau.')}
+ }
+}
 document.querySelector('form').onsubmit=async e=>{
  e.preventDefault();btn.disabled=true;msg.textContent='Đang lấy video…'
  try{
  const url=input.value.match(/https:\\/\\/[^\\s]+/i)?.[0]
  if(!url)throw Error('Vui lòng dán liên kết TikTok.')
- const r=await fetch('/download',{method:'POST',body:url})
- if(!r.ok)throw Error(r.status===400?'Liên kết TikTok không hợp lệ.':'Chưa lấy được video. Kiểm tra video có công khai và thử lại sau.')
- const file=await r.blob()
- if(file.size<1024||!file.type.startsWith('video/'))throw Error('Tệp không hợp lệ. Hãy thử lại.')
+ if(!/^https:\\/\\/(?:(?:www|vm|vt|m)\\.)?tiktok\\.com\\//i.test(url))throw Error('Liên kết TikTok không hợp lệ.')
+ const file=await getFile(url)
  const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download='TikSave-'+Date.now()+'.mp4';a.textContent='Nhấn để lưu lại MP4'
  msg.replaceChildren('Video đã sẵn sàng. ',a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},120000)
  }catch(err){msg.textContent=err.message}finally{btn.disabled=false}
@@ -44,13 +64,15 @@ export default {
  try{
  const url=new URL(raw)
  url.hash=''
- if(!url.pathname.startsWith('/share/'))url.search=''
+
  const response=await fetch('https://www.tikwm.com/api/?url='+encodeURIComponent(url.href),{signal:AbortSignal.timeout(20000)})
+ if(!response.ok){console.warn('TikWM HTTP',response.status);return new Response(null,{status:503})}
  const {data}=await response.json()
+ if(!data?.play){console.warn('No playable video');return new Response(null,{status:422})}
  const video=new URL(data.play)
  if(video.protocol!=='https:'||!/(^|\.)(tiktokcdn(-us|-eu)?\.com|tiktokv\.com|tikwm\.com|byteoversea\.com)$/.test(video.hostname))throw Error()
  const media=await fetch(video,{redirect:'error',signal:AbortSignal.timeout(90000)})
- if(media.status!==200||!media.headers.get('content-type')?.startsWith('video/mp4')||Number(media.headers.get('content-length')||1024)<1024)throw Error()
+ if(media.status!==200||!media.headers.get('content-type')?.startsWith('video/mp4')||Number(media.headers.get('content-length')||1024)<1024){console.warn('Media unavailable',media.status);return new Response(null,{status:502})}
  return new Response(media.body,{headers:{'Content-Type':'video/mp4','Cache-Control':'no-store','Content-Disposition':'attachment; filename="TikSave.mp4"'}})
  }catch{return new Response(null,{status:502})}
  }
